@@ -546,7 +546,7 @@ test(
       path.join(process.env.RETOUCH_TEST_ROOT!, "native-wrapper-evidence.json"),
       JSON.stringify({
         verdict: "PASS",
-        engine: "0.125.0",
+        engine: client.ygl.version,
         home: root,
         target,
         assertions: [

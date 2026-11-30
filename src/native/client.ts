@@ -12,10 +12,11 @@ import {
   type YglBinding,
 } from "../domain/model.ts";
 
+import { retainTestEvidence } from "./test-evidence.ts";
 const invoke = promisify(execFile);
 export const nativeSchema = "retouch.native/v1";
 export async function binding(entryFile: string): Promise<YglBinding> {
-  const entry = await fs.realpath(entryFile).catch(() => {
+  let entry = await fs.realpath(entryFile).catch(() => {
     throw new RetouchError(
       "YGL_NOT_FOUND",
       "请指定实际安装的 ygl CLI --ygl-entry",
@@ -31,17 +32,21 @@ export async function binding(entryFile: string): Promise<YglBinding> {
     if (info.name === "ygl-trees") break;
   }
   requireThat(
-    info.name === "ygl-trees" && info.version === "0.125.0",
+    info.name === "ygl-trees" && info.version === "0.127.0",
     "YGL_VERSION",
-    "当前原生扩展要求 ygl-trees 0.125.0",
+    "当前原生扩展要求 ygl-trees 0.127.0",
     1,
   );
+  // Use the shipped compiled CLI with the same module identity as native writes.
+  // The bundled CLI owns distinct entity classes in 0.127.0.
+  entry = await fs.realpath(path.join(root, "dist/apps/cli/src/bin.js"));
+  const bundleDirectory = path.join(root, "dist/bundle");
   const source_hashes: Record<string, string> = {};
-  for (const file of (await fs.readdir(path.dirname(entry)))
+  for (const file of (await fs.readdir(bundleDirectory))
     .filter((n) => n.endsWith(".cjs"))
     .sort())
     source_hashes[file] = bytesHash(
-      await fs.readFile(path.join(path.dirname(entry), file)),
+      await fs.readFile(path.join(bundleDirectory, file)),
     );
   requireThat(
     Object.keys(source_hashes).length > 1,
@@ -49,26 +54,82 @@ export async function binding(entryFile: string): Promise<YglBinding> {
     "请指定完整发行包 dist/bundle/bin.cjs",
     1,
   );
-  // The plugin uses the pinned engine transaction API; include that face in drift detection.
-  for (const relative of [
-    "dist/packages/research/pipeline/src/writes.js",
-    "dist/packages/core/database/src/orm.js",
-    "dist/packages/techtree/model/src/writes.js",
-  ])
-    source_hashes[relative] = bytesHash(
-      await fs.readFile(path.join(root, relative)),
+  // Fingerprint shipped compiled JavaScript, including invocation/result/entity
+  // dependencies. Bundle bytes are not a substitute for compiled module bytes.
+  // Third-party node_modules and runtime inputs are outside this package-code scope.
+  let compiledFiles = 0;
+  async function compiledDirectory(relative: string): Promise<void> {
+    const directory = path.join(root, relative);
+    requireThat(
+      (await fs.realpath(directory)) === directory,
+      "YGL_BUNDLE",
+      "运行模块目录不能经过链接",
+      1,
     );
+    for (const item of (
+      await fs.readdir(directory, { withFileTypes: true })
+    ).sort((a, b) => a.name.localeCompare(b.name))) {
+      const child = path.join(relative, item.name);
+      requireThat(
+        !item.isSymbolicLink(),
+        "YGL_BUNDLE",
+        "运行模块不能通过链接改向",
+        1,
+      );
+      if (item.isDirectory()) {
+        if (
+          child !== path.join("dist", "bundle") &&
+          child !== path.join("dist", "web")
+        )
+          await compiledDirectory(child);
+      } else if (
+        item.isFile() &&
+        (item.name.endsWith(".js") || item.name.endsWith(".cjs"))
+      ) {
+        requireThat(
+          ++compiledFiles <= 4096,
+          "YGL_BUNDLE",
+          "运行模块数量异常",
+          1,
+        );
+        const file = path.join(root, child);
+        requireThat(
+          (await fs.stat(file)).size <= 16 * 1024 * 1024,
+          "YGL_BUNDLE",
+          "运行模块过大",
+          1,
+        );
+        source_hashes[child.split(path.sep).join("/")] = bytesHash(
+          await fs.readFile(file),
+        );
+      }
+    }
+  }
+  await compiledDirectory("dist");
   return { entry, version: info.version, source_hashes };
 }
 export class NativeClient {
   root: string;
   ygl: YglBinding;
-  constructor(root: string, ygl: YglBinding) {
+  retainRequests: boolean;
+  constructor(
+    root: string,
+    ygl: YglBinding,
+    options: { retainRequests?: boolean } = {},
+  ) {
     this.root = root;
     this.ygl = ygl;
+    this.retainRequests = options.retainRequests === true;
   }
-  static async initialize(root: string, entry: string) {
+  static async initialize(
+    root: string,
+    entry: string,
+    options: { retainRequests?: boolean } = {},
+  ) {
     const absolute = path.resolve(root);
+    const retain = await retainTestEvidence(absolute, undefined, {
+      allowMissingWorkspace: true,
+    });
     await fs.mkdir(absolute, { recursive: true });
     requireThat(
       !(await fs.lstat(absolute)).isSymbolicLink() &&
@@ -79,6 +140,9 @@ export class NativeClient {
     const client = new NativeClient(
       await fs.realpath(absolute),
       await binding(entry),
+      {
+        retainRequests: options.retainRequests === true || retain,
+      },
     );
     await fs.mkdir(path.join(client.root, "tmp/native-requests"), {
       recursive: true,
@@ -106,8 +170,9 @@ export class NativeClient {
     );
     return client;
   }
-  static async open(root: string) {
+  static async open(root: string, options: { retainRequests?: boolean } = {}) {
     const canonical = await fs.realpath(path.resolve(root));
+    const retain = await retainTestEvidence(canonical);
     const config = JSON.parse(
       await fs.readFile(path.join(canonical, "workspace.json"), "utf8"),
     );
@@ -131,7 +196,9 @@ export class NativeClient {
       "原生 home 不得指向其他工作区",
       1,
     );
-    const client = new NativeClient(canonical, config.ygl);
+    const client = new NativeClient(canonical, config.ygl, {
+      retainRequests: options.retainRequests === true || retain,
+    });
     requireThat(
       (await client.call("workspace-info", {})).id === config.id,
       "WORKSPACE_BINDING",
@@ -212,6 +279,14 @@ export class NativeClient {
         "unknown",
       );
     }
+    if (exit !== 0 && result?.error === "workspace cleanup failed")
+      throw new RetouchError(
+        "NATIVE_RESULT_UNKNOWN",
+        "原生事务可能已提交但资源收尾失败；先按原请求键对账",
+        1,
+        null,
+        "unknown",
+      );
     if (exit !== 0 || result?.ok === false || result?.error)
       throw new RetouchError(
         result?.error?.code || "NATIVE_REJECTED",
@@ -257,7 +332,7 @@ export class NativeClient {
       );
       return result.result;
     } finally {
-      await fs.unlink(file);
+      if (!this.retainRequests) await fs.unlink(file);
     }
   }
 }

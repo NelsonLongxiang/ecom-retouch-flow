@@ -389,6 +389,18 @@ const commands: Record<string, Command> = {
     description: "回接真实结果，不重新出图",
     action: "execution-reconcile",
   },
+  "execution correction-check": {
+    operands: 1,
+    flags: ["project", "file", "expected-revision", "request-id"],
+    description: "只读预检已received外部输出登记角色，不改事实/审阅/上下文",
+    action: "execution-output-check",
+  },
+  "execution correct-output": {
+    operands: 1,
+    flags: ["project", "file", "expected-revision", "request-id"],
+    description: "受限审计更正reference为candidate，保留received与旧审阅",
+    action: "execution-output-correct",
+  },
   "plan submit": {
     operands: 1,
     flags: ["project", "file", "expected-revision", "request-id"],
@@ -1131,8 +1143,12 @@ export async function main(args: string[]) {
     process.exitCode = e.exitCode;
   }
 }
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-)
-  await main(process.argv.slice(2));
+// Node resolves module URLs through directory links, while argv retains the caller path.
+// Compare canonical identities; importing this module must never execute the CLI.
+if (process.argv[1]) {
+  const invoked = await fs
+    .realpath(path.resolve(process.argv[1]))
+    .catch(() => null);
+  const moduleFile = await fs.realpath(fileURLToPath(import.meta.url));
+  if (invoked === moduleFile) await main(process.argv.slice(2));
+}

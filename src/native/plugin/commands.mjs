@@ -1,10 +1,23 @@
-// E-commerce profile on ygl's native entities and transaction/event services (pinned 0.125.0).
+// E-commerce profile on ygl's native entities and transaction/event services (pinned 0.127.0).
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { apiProfile, apiPrompt } from "./api-contract.mjs";
 import { rawRating, effectiveRating } from "./feedback.mjs";
+import {
+  correctReceivedOutput,
+  validateCorrectionAudit,
+  validateCorrectionReferences,
+  assertCorrectionWorkspace,
+  assertCorrectionOutputAttachment,
+} from "./received-correction.mjs";
+import {
+  productPlan,
+  assertProductRequest,
+  productConsistency,
+  verifyProductPixels,
+} from "./product-consistency.mjs";
 import { productFacts, factCheck, renderFacts } from "./product-facts.mjs";
 import {
   taskBinding,
@@ -13,7 +26,7 @@ import {
   acceptedReview,
   deliveryBindingCurrent,
 } from "./applicability.mjs";
-import { stable, digest } from "./value.mjs";
+import { stable, digest, metadata } from "./value.mjs";
 export { stable, digest } from "./value.mjs";
 import {
   flowBrief,
@@ -103,9 +116,9 @@ function engine() {
       const info = require(path.join(root, "package.json"));
       if (info.name !== "ygl-trees") continue;
       check(
-        info.version === "0.125.0",
+        info.version === "0.127.0",
         "ENGINE_VERSION",
-        "此原生扩展仅验收 ygl-trees 0.125.0",
+        "此原生扩展仅验收 ygl-trees 0.127.0",
         1,
       );
       return {
@@ -239,6 +252,12 @@ async function append(mgr, p, kind, title, content, meta = {}) {
     updated: "",
     meta: stable(meta),
   };
+  if (kind === "execution" && meta.outputs?.length)
+    assertCorrectionOutputAttachment(
+      a.id,
+      meta.outputs,
+      await mgr.query("SELECT * FROM artifacts WHERE project_id=?", [p.id]),
+    );
   await mgr.query(
     "INSERT INTO artifacts(id,project_id,kind,title,format,content,version,created,updated,meta) VALUES(?,?,?,?,?,?,?,?,?,?)",
     Object.values(a),
@@ -260,7 +279,7 @@ export function documentSeries(a, artifacts) {
 export function documentDescriptor(a, artifacts) {
   const versions = documentSeries(a, artifacts),
     current = versions.at(-1),
-    meta = json(a.meta);
+    meta = metadata(a);
   return {
     authority: "native-artifact",
     project_id: a.project_id,
@@ -355,30 +374,66 @@ function goalContent(b) {
     source: text(b.source, "来源"),
   };
 }
-async function invalidateDocumentTasks(mgr, p, ids, design) {
+async function invalidateDocumentTasks(mgr, p, ids, design, designSeries = []) {
   const tasks = await mgr.query(
     "SELECT * FROM artifacts WHERE project_id=? AND kind='task'",
     [p.id],
   );
+  const typed = tasks.map((a) => {
+    const meta = metadata(a); // Malformed nonempty JSON is never treated as a native task.
+    if (meta.retouch === undefined) return { a, meta, retouch: false };
+    const r = meta.retouch;
+    try {
+      taskBinding(a, digest);
+    } catch (error) {
+      if (error.code !== "TASK_PROFILE") throw error;
+      check(
+        false,
+        "DOCUMENT_TASK_PROFILE",
+        "文档失效传播阶段：修图任务profile无效，不能按普通原生任务跳过",
+        1,
+      );
+    }
+    check(
+      Number.isSafeInteger(r.revision) &&
+        r.revision >= 0 &&
+        Array.isArray(r.dependencies ?? []) &&
+        (r.dependencies ?? []).every(
+          (id) => typeof id === "string" && id.trim(),
+        ),
+      "DOCUMENT_TASK_PROFILE",
+      "文档失效传播阶段：修图任务revision或依赖列表无效",
+      1,
+    );
+    return { a, meta, retouch: true };
+  });
   const affected = new Set(ids);
   let changed;
   do {
     changed = false;
-    for (const t of tasks) {
+    for (const { a, meta, retouch } of typed) {
       if (
-        !affected.has(t.id) &&
-        (json(t.meta).retouch?.dependencies ?? []).some((id) =>
-          affected.has(id),
-        )
+        retouch &&
+        !affected.has(a.id) &&
+        (meta.retouch.dependencies ?? []).some((id) => affected.has(id))
       ) {
-        affected.add(t.id);
+        affected.add(a.id);
         changed = true;
       }
     }
   } while (changed);
-  for (const t of tasks.filter((x) => affected.has(x.id))) {
-    const meta = json(t.meta);
-    if (design && ids.includes(t.id)) meta.retouch.design_id = design.id;
+  for (const { a: t, meta, retouch } of typed.filter((x) =>
+    affected.has(x.a.id),
+  )) {
+    // Governance tasks retain their native status and metadata. Their existing
+    // IDs still seed real retouch dependency consumers without adopting a profile.
+    if (!retouch) continue;
+    if (
+      design &&
+      ids.includes(t.id) &&
+      designSeries.includes(meta.retouch.design_id)
+    )
+      meta.retouch.design_id = design.id;
     meta.retouch.context_status = "needs_review";
     if (meta.status === "done") {
       meta.status = "doing";
@@ -434,11 +489,22 @@ async function updateProfile(mgr, p, node, patch, expected) {
 }
 async function task(mgr, p, id) {
   const a = await artifact(mgr, id, p, "task");
-  return { a, meta: json(a.meta) };
+  const meta = metadata(a);
+  check(
+    meta.retouch &&
+      typeof meta.retouch === "object" &&
+      !Array.isArray(meta.retouch) &&
+      meta.retouch.schema === SCHEMA &&
+      ["image", "design"].includes(meta.retouch.kind),
+    "TASK_PROFILE",
+    "普通原生治理任务不是修图业务任务；不能补造修图上下文",
+    1,
+  );
+  return { a, meta };
 }
 async function updateTask(mgr, a, meta, expected) {
   check(
-    (json(a.meta).retouch?.revision ?? 0) === expected,
+    (metadata(a).retouch?.revision ?? 0) === expected,
     "REVISION_CONFLICT",
     "任务已变化，请先读取当前任务",
     1,
@@ -452,14 +518,14 @@ async function updateTask(mgr, a, meta, expected) {
   return { ...a, meta: stable(meta) };
 }
 export function pendingExecution(a, artifacts) {
-  const m = json(a.meta);
+  const m = metadata(a);
   if (["unknown", "dispatched"].includes(m.status)) return true;
   if (m.status !== "received") return false;
   if (m.role !== "external" || !Array.isArray(m.outputs) || !m.outputs.length)
     return true;
   return !m.outputs.every((id) =>
     artifacts.some((x) => {
-      const im = json(x.meta);
+      const im = metadata(x);
       return (
         x.id === id &&
         x.kind === "media" &&
@@ -473,9 +539,10 @@ export function pendingExecution(a, artifacts) {
   );
 }
 function currentImageDeliveries(t, artifacts) {
-  const tr = json(t.meta).retouch;
+  const tr = metadata(t).retouch;
+  if (!tr) return []; // Ordinary native governance tasks are not retouch delivery subjects.
   return artifacts.filter((x) => {
-    const m = json(x.meta);
+    const m = metadata(x);
     if (m.task_id !== t.id || m.status !== "completed") return false;
     if (x.kind === "execution") {
       const image = artifacts.find((a) => a.id === m.accepted_id);
@@ -492,7 +559,7 @@ function currentImageDeliveries(t, artifacts) {
     }
     if (x.kind !== "delivery") return false;
     const image = artifacts.find((a) => a.id === m.media_id),
-      im = image && json(image.meta);
+      im = image && metadata(image);
     return (
       im &&
       im.task_id === t.id &&
@@ -514,7 +581,7 @@ const currentImageDelivery = (t, artifacts) =>
 function businessHealth(artifacts, tasks) {
   const findings = [];
   for (const a of artifacts) {
-    const m = json(a.meta);
+    const m = metadata(a);
     if (
       a.kind === "execution" &&
       m.status === "received" &&
@@ -558,7 +625,7 @@ function businessHealth(artifacts, tasks) {
       artifacts.some(
         (a) =>
           a.kind === "execution" &&
-          json(a.meta).task_id === t.id &&
+          metadata(a).task_id === t.id &&
           pendingExecution(a, artifacts),
       )
     )
@@ -590,17 +657,35 @@ async function brief(mgr, p) {
   const tasks = artifacts
     .filter((a) => a.kind === "task")
     .map((a) => {
-      const meta = json(a.meta),
-        linked = artifacts.filter((x) => json(x.meta).task_id === a.id),
+      const meta = metadata(a);
+      if (meta.retouch === undefined)
+        return {
+          ...a,
+          meta,
+          progress: "native_task",
+          image_outputs: [],
+          workflow_scope: "native",
+        };
+      check(
+        meta.retouch &&
+          typeof meta.retouch === "object" &&
+          !Array.isArray(meta.retouch) &&
+          meta.retouch.schema === SCHEMA &&
+          ["image", "design"].includes(meta.retouch.kind),
+        "TASK_PROFILE",
+        "修图任务上下文无效，不能按普通治理任务或已接受对象处理",
+        1,
+      );
+      const linked = artifacts.filter((x) => metadata(x).task_id === a.id),
         runs = linked.filter((x) => x.kind === "execution");
       const unknown = runs.find((x) =>
-        ["unknown", "dispatched"].includes(json(x.meta).status),
+        ["unknown", "dispatched"].includes(metadata(x).status),
       );
       const active = runs.find((x) => x.id === meta.retouch?.active_run);
       const candidates = linked.filter(
         (x) =>
           x.kind === "media" &&
-          !["original", "reference", "working"].includes(json(x.meta).role),
+          !["original", "reference", "working"].includes(metadata(x).role),
       );
       const currentCandidates = candidates.filter((x) =>
         mediaApplicable(x, a, artifacts, digest),
@@ -624,7 +709,7 @@ async function brief(mgr, p) {
                 acceptedReview(x, image, a, artifacts, digest),
               ),
           )
-          .map((x) => json(x.meta).media_id),
+          .map((x) => metadata(x).media_id),
       );
       const delivered = currentImageDelivery(a, artifacts);
       const progress = unknown
@@ -634,7 +719,7 @@ async function brief(mgr, p) {
           : meta.status === "done"
             ? "completed"
             : active
-              ? json(active.meta).status
+              ? metadata(active).status
               : delivered
                 ? "delivered"
                 : currentCandidates.some((x) => acceptedIds.has(x.id))
@@ -653,15 +738,15 @@ async function brief(mgr, p) {
         progress,
         image_outputs: candidates.map((x) => ({
           id: x.id,
-          role: json(x.meta).role,
+          role: metadata(x).role,
           status: currentCandidates.includes(x)
             ? acceptedIds.has(x.id)
               ? "accepted"
               : "candidate"
             : "needs_review",
-          width: json(x.meta).width,
-          height: json(x.meta).height,
-          sha256: json(x.meta).sha256,
+          width: metadata(x).width,
+          height: metadata(x).height,
+          sha256: metadata(x).sha256,
         })),
       };
     });
@@ -673,7 +758,7 @@ async function brief(mgr, p) {
   const unresolved = artifacts.filter(
     (a) =>
       a.kind === "execution" &&
-      ["unknown", "dispatched"].includes(json(a.meta).status),
+      ["unknown", "dispatched"].includes(metadata(a).status),
   );
   return {
     project: p,
@@ -710,16 +795,17 @@ async function brief(mgr, p) {
     ].filter(Boolean),
     unknown_requests: unresolved.map((a) => ({
       id: a.id,
-      task_id: json(a.meta).task_id,
-      status: json(a.meta).status,
+      task_id: metadata(a).task_id,
+      status: metadata(a).status,
     })),
     next_actions: unresolved.length
       ? [{ type: "reconcile", reason: "先对账未知请求，不能重新出图" }]
       : tasks
           .filter(
             (t) =>
-              t.progress === "needs_review" ||
-              !["done", "cancelled"].includes(t.meta.status),
+              t.workflow_scope !== "native" &&
+              (t.progress === "needs_review" ||
+                !["done", "cancelled"].includes(t.meta.status)),
           )
           .map((t) => ({
             type:
@@ -776,8 +862,15 @@ export async function run(env, action, rest, args) {
       "当前扩展仅支持经过验收的 SQLite 原生工作区",
       1,
     );
+    check(
+      typeof env.orm?.getOrm === "function" &&
+        typeof env.ctx?.emitJson === "function",
+      "ENGINE_OWNER",
+      "原生扩展需要 ygl-workspace/1 受管 ORM 与结果端口",
+      1,
+    );
     const api = engine(),
-      ds = await api.getOrm(env.db.path);
+      ds = await env.orm.getOrm(env.db.path);
     const b = req.body;
     const readOnly = [
       ...flowReadActions,
@@ -792,6 +885,7 @@ export async function run(env, action, rest, args) {
       "dimensions",
       "workspace-info",
       "restore-preview",
+      "execution-output-check",
       "receipt",
       "search",
       "context",
@@ -805,7 +899,7 @@ export async function run(env, action, rest, args) {
       if (action === "capabilities")
         return {
           schema: SCHEMA,
-          engine: "0.125.0",
+          engine: "0.127.0",
           storage: "native-projects-artifacts-nodes-relations-events",
           custom_tables: [],
           transactions: true,
@@ -842,6 +936,11 @@ export async function run(env, action, rest, args) {
         return mgr.query(
           "SELECT p.* FROM projects p WHERE EXISTS(SELECT 1 FROM artifacts a WHERE a.project_id=p.id AND a.kind='profile') ORDER BY p.name",
         );
+      // Check the live workspace before looking up any historical idempotent receipt.
+      if (
+        ["execution-output-check", "execution-output-correct"].includes(action)
+      )
+        await assertCorrectionWorkspace(b, mgr);
       const intent = digest({ action, body: b });
       if (!readOnly) {
         text(req.request_id, "request_id");
@@ -858,7 +957,17 @@ export async function run(env, action, rest, args) {
             "相同请求键携带不同意图",
             1,
           );
-          return { ...receipt.result, replayed: true };
+          return {
+            ...receipt.result,
+            replayed: true,
+            ...(action === "execution-output-correct"
+              ? {
+                  historical_receipt: true,
+                  correction_execution_allowed: false,
+                  current_authorization_revalidated: false,
+                }
+              : {}),
+          };
         }
       }
       let out;
@@ -1197,7 +1306,7 @@ export async function run(env, action, rest, args) {
         } else if (action === "task-new") {
           const goal = await artifact(mgr, b.goal, p, "spec");
           check(
-            json(goal.meta).role === "goal",
+            metadata(goal).role === "goal",
             "GOAL",
             "必须绑定原生目标 spec",
           );
@@ -1302,7 +1411,15 @@ export async function run(env, action, rest, args) {
           }
           out = { task: await updateTask(mgr, a, meta, b.expected_revision) };
         } else {
-          out = await workflow({ mgr, api, p, node, b, action });
+          out = await workflow({
+            mgr,
+            api,
+            p,
+            node,
+            b,
+            action,
+            workspaceRoot: path.dirname(path.dirname(env.db.path)),
+          });
         }
       }
       if (!readOnly)
@@ -1315,22 +1432,22 @@ export async function run(env, action, rest, args) {
         );
       return out;
     });
-    console.log(JSON.stringify({ schema: SCHEMA, ok: true, result }));
+    env.ctx.emitJson({ schema: SCHEMA, ok: true, result });
     return 0;
   } catch (error) {
-    console.log(
-      JSON.stringify({
-        schema: SCHEMA,
-        ok: false,
-        error: {
-          code: error.code || "NATIVE_ERROR",
-          message: error.code
-            ? error.message
-            : "原生操作未完成；请检查工作区与版本",
-          effect_status: "none",
-        },
-      }),
-    );
+    // Missing managed output is a host-contract failure, not permission to publish raw stdout.
+    if (typeof env.ctx?.emitJson !== "function") throw error;
+    env.ctx.emitJson({
+      schema: SCHEMA,
+      ok: false,
+      error: {
+        code: error.code || "NATIVE_ERROR",
+        message: error.code
+          ? error.message
+          : "原生操作未完成；请检查工作区与版本",
+        effect_status: "none",
+      },
+    });
     return error.rc || 1;
   }
 }
@@ -1358,21 +1475,25 @@ async function currentTask(mgr, p, taskId) {
   return t;
 }
 async function noUnknown(mgr, p, taskId) {
-  const rows = await mgr.query(
-    "SELECT * FROM artifacts WHERE project_id=? AND kind IN ('execution','media') AND json_extract(meta,'$.task_id')=?",
-    [p.id, taskId],
-  );
+  // Parse metadata before selecting its business fields. Native roleless records
+  // may have an empty meta column; malformed nonempty values must still reject.
+  const rows = (
+    await mgr.query(
+      "SELECT * FROM artifacts WHERE project_id=? AND kind IN ('execution','media')",
+      [p.id],
+    )
+  ).filter((a) => metadata(a).task_id === taskId);
   const ex = rows
     .filter((a) => a.kind === "execution")
     .sort(
       (a, b) =>
-        Number(json(a.meta).status === "received") -
-        Number(json(b.meta).status === "received"),
+        Number(metadata(a).status === "received") -
+        Number(metadata(b).status === "received"),
     )
     .find((a) => pendingExecution(a, rows));
   check(
     !ex,
-    ex && json(ex.meta).status === "received"
+    ex && metadata(ex).status === "received"
       ? "RESULT_PENDING"
       : "UNKNOWN_PENDING",
     "存在待对账或待本地恢复的执行：" + ex?.id + "，不能发起新请求",
@@ -1384,10 +1505,10 @@ async function media(mgr, p, id) {
 }
 async function execution(mgr, p, id) {
   const a = await artifact(mgr, id, p, "execution");
-  return { a, meta: json(a.meta) };
+  return { a, meta: metadata(a) };
 }
 async function localGrant(mgr, grant, identity) {
-  const m = json(grant.meta);
+  const m = metadata(grant);
   const imported = await one(
     mgr,
     "SELECT id FROM events WHERE kind='retouch.import' AND EXISTS(SELECT 1 FROM json_each(json_extract(events.payload,'$.authorization_ids')) WHERE value=?)",
@@ -1405,10 +1526,17 @@ async function localGrant(mgr, grant, identity) {
 }
 async function updateExecution(mgr, a, meta, expected) {
   check(
-    json(a.meta).revision === expected,
+    metadata(a).revision === expected,
     "REVISION_CONFLICT",
     "执行记录已变化，请刷新",
     1,
+  );
+  assertCorrectionOutputAttachment(
+    a.id,
+    meta.outputs,
+    await mgr.query("SELECT * FROM artifacts WHERE project_id=?", [
+      a.project_id,
+    ]),
   );
   meta.revision = expected + 1;
   await mgr.query("UPDATE artifacts SET meta=?,updated=? WHERE id=?", [
@@ -1418,7 +1546,128 @@ async function updateExecution(mgr, a, meta, expected) {
   ]);
   return { ...a, meta: stable(meta) };
 }
-async function workflow({ mgr, api, p, node, b, action }) {
+async function workflow({ mgr, api, p, node, b, action, workspaceRoot }) {
+  if (["execution-output-check", "execution-output-correct"].includes(action)) {
+    check(
+      b.dry_run === undefined,
+      "OUTPUT_CORRECTION_FIELDS",
+      "使用correction-check只读预检，不允许更正payload注入dry_run",
+    );
+    return correctReceivedOutput(
+      {
+        ...b,
+        ...(action === "execution-output-check" ? { dry_run: true } : {}),
+      },
+      {
+        mgr,
+        p,
+        artifact,
+        task,
+        append,
+        relation,
+        updateExecution,
+        workspaceRoot,
+        stable,
+        digest,
+      },
+    );
+  }
+  // Rebuild actual final product bytes before any acceptance/delivery transition.
+  const finalActions = [
+    "media-review",
+    "delivery-prepare",
+    "delivery-complete",
+    "run-review",
+    "run-accept",
+    "run-deliver",
+    "run-delivered",
+    "task-close",
+  ];
+  if (
+    finalActions.includes(action) &&
+    !(["media-review", "run-review"].includes(action) && b.verdict !== "PASS")
+  ) {
+    const all = await mgr.query(
+      "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
+      [p.id],
+    );
+    const images = [];
+    if (["media-review", "delivery-prepare"].includes(action))
+      images.push(all.find((a) => a.id === b.id && a.kind === "media"));
+    else if (action === "delivery-complete") {
+      const d = all.find((a) => a.id === b.id && a.kind === "delivery");
+      if (d) images.push(all.find((a) => a.id === metadata(d).media_id));
+    } else if (action === "task-close") {
+      const t = all.find((a) => a.id === b.task && a.kind === "task");
+      if (t)
+        for (const d of currentImageDeliveries(t, all))
+          images.push(
+            all.find(
+              (a) => a.id === (metadata(d).accepted_id ?? metadata(d).media_id),
+            ),
+          );
+    } else {
+      const run = all.find((a) => a.id === b.id && a.kind === "execution");
+      if (run) {
+        const m = metadata(run);
+        images.push(
+          all.find(
+            (a) =>
+              a.id ===
+              (action === "run-review"
+                ? m.candidate
+                : (m.accepted_id ?? m.outputs?.at(-1))),
+          ),
+        );
+      }
+    }
+    for (const image of images.filter(Boolean)) {
+      const t = all.find(
+        (a) => a.id === metadata(image).task_id && a.kind === "task",
+      );
+      if (t) {
+        await verifyProductPixels(workspaceRoot, all, image, t);
+        assertInvariants(all, image, t);
+        if (["delivery-complete", "run-delivered"].includes(action)) {
+          const current = (await currentTask(mgr, p, t.id)).a;
+          check(
+            mediaApplicable(image, current, all, digest),
+            "MEDIA_STALE",
+            "交付完成前图片当前适用性已变化",
+            1,
+          );
+          check(
+            all.some((r) => acceptedReview(r, image, current, all, digest)),
+            "ACCEPTANCE",
+            "交付完成前须仍有当前用户接受",
+            1,
+          );
+          await noUnknown(mgr, p, t.id);
+          if (action === "delivery-complete") {
+            const delivery = all.find(
+              (a) => a.id === b.id && a.kind === "delivery",
+            );
+            check(
+              deliveryBindingCurrent(delivery, image, current, digest),
+              "MEDIA_STALE",
+              "交付准备绑定已过期",
+              1,
+            );
+          } else {
+            const run = all.find(
+              (a) => a.id === b.id && a.kind === "execution",
+            );
+            check(
+              metadata(current).retouch.plan_id === metadata(run).plan_id,
+              "PLAN_STALE",
+              "交付完成前运行计划已变化",
+              1,
+            );
+          }
+        }
+      }
+    }
+  }
   if (flowActions.includes(action))
     return flowCommand(action, b, {
       mgr,
@@ -1433,6 +1682,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       updateTask,
       noUnknown,
       invalidateDocumentTasks,
+      workspaceRoot,
     });
   if (action === "executor-observe") {
     check(
@@ -1542,7 +1792,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
         "SELECT * FROM artifacts WHERE project_id=? AND kind='task' AND id<>?",
         [p.id, t.a.id],
       )) {
-        const dm = json(dependent.meta);
+        const dm = metadata(dependent);
         if ((dm.retouch?.dependencies ?? []).includes(t.a.id)) {
           dm.retouch.context_status = "needs_review";
           await updateTask(mgr, dependent, dm, dm.retouch.revision);
@@ -1574,7 +1824,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       "修订不能更改类型、标题、任务或原生元数据；读取原 ID 后提交正文",
     );
     const old = await artifact(mgr, text(b.id, "id"), p),
-      meta = json(old.meta);
+      meta = metadata(old);
     check(
       ["design", "spec"].includes(old.kind) && meta.role !== "workflow-plan",
       "DOCUMENT_KIND",
@@ -1695,8 +1945,10 @@ async function workflow({ mgr, api, p, node, b, action }) {
       .filter(
         (t) =>
           t.id === meta.task_id ||
+          (old.kind === "design" &&
+            seriesIds.has(metadata(t).retouch?.design_id)) ||
           (meta.role === "product-facts" &&
-            (json(t.meta).retouch?.fact_keys ?? []).some((k) =>
+            (metadata(t).retouch?.fact_keys ?? []).some((k) =>
               changedKeys.has(k),
             )) ||
           (meta.role !== "goal" &&
@@ -1706,8 +1958,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
                 r.src_id === t.id &&
                 ["described-by", "decided-by", "specified-by"].includes(r.rel),
             )) ||
-          (meta.role === "goal" &&
-            seriesIds.has(json(t.meta).retouch?.goal_id)),
+          (meta.role === "goal" && seriesIds.has(metadata(t).retouch?.goal_id)),
       )
       .map((t) => t.id);
     await invalidateDocumentTasks(
@@ -1715,6 +1966,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       p,
       affected,
       old.kind === "design" ? a : null,
+      [...seriesIds],
     );
     return {
       artifact: a,
@@ -1725,7 +1977,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     const { a, meta } = await task(mgr, p, b.task);
     await noUnknown(mgr, p, a.id);
     const g = await artifact(mgr, b.goal, p, "spec");
-    check(json(g.meta).role === "goal", "GOAL", "任务须绑定目标 spec");
+    check(metadata(g).role === "goal", "GOAL", "任务须绑定目标 spec");
     const latest = await one(
       mgr,
       "SELECT MAX(version) AS v FROM artifacts WHERE project_id=? AND kind='spec' AND title=?",
@@ -1750,7 +2002,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     const { a: t, meta: tm } = await currentTask(mgr, p, b.task);
     await noUnknown(mgr, p, t.id);
     const image = await media(mgr, p, b.id),
-      im = json(image.meta);
+      im = metadata(image);
     check(
       im.task_id === t.id && !["original", "reference"].includes(im.role),
       "MEDIA_BINDING",
@@ -1895,7 +2147,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
   }
   if (action === "media-review") {
     const a = await media(mgr, p, b.id),
-      meta = json(a.meta);
+      meta = metadata(a);
     const t = await currentTask(mgr, p, meta.task_id);
     const all = await mgr.query(
       "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
@@ -1948,7 +2200,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
   }
   if (action === "delivery-prepare") {
     const a = await media(mgr, p, b.id),
-      m = json(a.meta);
+      m = metadata(a);
     const taskContext = await currentTask(mgr, p, m.task_id);
     const all = await mgr.query(
       "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
@@ -1966,8 +2218,8 @@ async function workflow({ mgr, api, p, node, b, action }) {
     assertInvariants(all, a, taskContext.a);
     check(
       accepted &&
-        json(accepted.meta).accepted === true &&
-        json(accepted.meta).source === "user",
+        metadata(accepted).accepted === true &&
+        metadata(accepted).source === "user",
       "ACCEPTANCE",
       "交付须有用户对实际文件的明确接受",
       1,
@@ -1998,7 +2250,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
   }
   if (action === "delivery-complete") {
     const a = await artifact(mgr, b.id, p, "delivery"),
-      m = json(a.meta);
+      m = metadata(a);
     check(
       m.status === "preparing" && /^[a-f0-9]{64}$/.test(b.manifest_sha256),
       "DELIVERY",
@@ -2015,7 +2267,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
   }
   if (action === "delivery-abandon") {
     const a = await artifact(mgr, b.id, p, "delivery"),
-      m = json(a.meta);
+      m = metadata(a);
     check(
       m.status === "preparing" && b.publication_inspected === true,
       "DELIVERY_STATE",
@@ -2051,7 +2303,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     for (const id of [...inputs, ...outputs]) await media(mgr, p, id);
     for (const id of outputs)
       check(
-        json((await media(mgr, p, id)).meta).task_id === t.a.id,
+        metadata(await media(mgr, p, id)).task_id === t.a.id,
         "OUTPUT_BINDING",
         "外部结果须属于该任务",
       );
@@ -2111,7 +2363,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     for (const id of outputs) await media(mgr, p, id);
     for (const id of outputs)
       check(
-        json((await media(mgr, p, id)).meta).task_id === meta.task_id,
+        metadata(await media(mgr, p, id)).task_id === meta.task_id,
         "OUTPUT_BINDING",
         "外部结果须属于该任务",
       );
@@ -2132,7 +2384,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     await noUnknown(mgr, p, b.task);
     const { a, meta } = await currentTask(mgr, p, b.task);
     const input = await media(mgr, p, b.input),
-      dimensions = json(input.meta);
+      dimensions = metadata(input);
     check(
       dimensions.task_id === a.id,
       "INPUT_BINDING",
@@ -2189,12 +2441,23 @@ async function workflow({ mgr, api, p, node, b, action }) {
     const active = meta.retouch.requirements.filter(
       (g) => g.text.trim() && !g.disabled,
     );
-    const facts = await one(
-      mgr,
-      "SELECT * FROM artifacts WHERE project_id=? AND kind='spec' AND json_extract(meta,'$.role')='product-facts' ORDER BY version DESC LIMIT 1",
+    const factCandidates = await mgr.query(
+      "SELECT * FROM artifacts WHERE project_id=? AND kind='spec' ORDER BY version DESC",
       [p.id],
     );
+    // Filter the entire project-scoped result through the strict reader, not
+    // json_valid or a short-circuit find that could hide later malformed rows.
+    const facts =
+      factCandidates.filter((a) => metadata(a).role === "product-facts")[0] ??
+      null;
     const purpose = b.purpose ?? meta.retouch.purpose ?? "unspecified";
+    check(
+      meta.retouch.purpose !== "product-accurate" ||
+        purpose === "product-accurate",
+      "PRODUCT_PURPOSE_DOWNGRADE",
+      "实物准确任务不能通过plan静默降为概念图；用户改变范围时另建明确任务，不抹掉原必检",
+      1,
+    );
     check(
       !facts || purpose !== "unspecified",
       "TASK_PURPOSE",
@@ -2236,9 +2499,20 @@ async function workflow({ mgr, api, p, node, b, action }) {
       b.stage,
       a.id,
     );
+    const productContract = productPlan(
+      await mgr.query(
+        "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
+        [p.id],
+      ),
+      steps,
+      purpose,
+      a.id,
+      input.id,
+    );
     const body = {
       schema: SCHEMA,
       role: "workflow-plan",
+      product_contract: productContract,
       contracts,
       purpose,
       facts_id: facts?.id ?? null,
@@ -2427,7 +2701,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
     const { a, meta } = await currentTask(mgr, p, b.task);
     for (const dep of meta.retouch.dependencies)
       check(
-        json((await artifact(mgr, dep, p, "task")).meta).status === "done",
+        metadata(await artifact(mgr, dep, p, "task")).status === "done",
         "DEPENDENCY_PENDING",
         "前序任务尚未完成",
         1,
@@ -2441,7 +2715,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       1,
     );
     const grant = await artifact(mgr, b.grant, p, "authorization"),
-      gm = json(grant.meta);
+      gm = metadata(grant);
     const identity = json(
       (
         await one(
@@ -2579,8 +2853,19 @@ async function workflow({ mgr, api, p, node, b, action }) {
       for (const ref of step.references ?? [])
         references.push({
           purpose: ref.purpose,
+          ...(ref.role ? { role: ref.role } : {}),
           artifact: await media(mgr, p, ref.media_id),
         });
+      assertProductRequest(
+        plan,
+        step,
+        input,
+        references,
+        await mgr.query(
+          "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
+          [p.id],
+        ),
+      );
       if (action === "run-api-dispatch") {
         const terms = granted.api_fallback,
           fallback = plan.fallback;
@@ -2636,14 +2921,14 @@ async function workflow({ mgr, api, p, node, b, action }) {
         const uploadInput = await media(mgr, p, uploads.input_id),
           referenceUploads = [];
         check(
-          json(uploadInput.meta).parents.includes(input.id),
+          metadata(uploadInput).parents.includes(input.id),
           "API_UPLOAD_BINDING",
           "传输输入未绑定当前步骤输入",
         );
         for (let i = 0; i < references.length; i++) {
           const r = await media(mgr, p, uploads.reference_ids[i]);
           check(
-            json(r.meta).parents.includes(references[i].artifact.id),
+            metadata(r).parents.includes(references[i].artifact.id),
             "API_UPLOAD_BINDING",
             "参考传输素材来源不符",
           );
@@ -2654,7 +2939,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
           : null;
         check(
           !!mask === !!step.region &&
-            (!mask || json(mask.meta).parents.includes(input.id)),
+            (!mask || metadata(mask).parents.includes(input.id)),
           "API_MASK",
           "局部步骤须使用绑定当前输入的明确 mask",
         );
@@ -2672,9 +2957,9 @@ async function workflow({ mgr, api, p, node, b, action }) {
               .preserve,
           ),
           uploads: {
-            input: json(uploadInput.meta).sha256,
-            references: referenceUploads.map((r) => json(r.meta).sha256),
-            mask: mask ? json(mask.meta).sha256 : null,
+            input: metadata(uploadInput).sha256,
+            references: referenceUploads.map((r) => metadata(r).sha256),
+            mask: mask ? metadata(mask).sha256 : null,
           },
         };
         check(
@@ -2785,8 +3070,8 @@ async function workflow({ mgr, api, p, node, b, action }) {
       );
       if (step.region)
         check(
-          json(input.meta).width === step.coordinate_system.width &&
-            json(input.meta).height === step.coordinate_system.height,
+          metadata(input).width === step.coordinate_system.width &&
+            metadata(input).height === step.coordinate_system.height,
           "COORDINATE_SYSTEM",
           "前序结果尺寸已变化，旧区域坐标不能用于当前步骤",
           1,
@@ -2802,11 +3087,13 @@ async function workflow({ mgr, api, p, node, b, action }) {
           purpose: plan.purpose ?? "unspecified",
           fact_check: plan.fact_check ?? null,
           facts_id: plan.facts_id ?? null,
-          input: { id: input.id, ...json(input.meta) },
+          product_contract: plan.product_contract ?? null,
+          input: { id: input.id, ...metadata(input) },
           references: references.map((r) => ({
             id: r.artifact.id,
             purpose: r.purpose,
-            ...json(r.artifact.meta),
+            ...metadata(r.artifact),
+            ...(r.role ? { reference_role: r.role } : {}),
           })),
           requirements: plan.requirements,
           preserve: json((await artifact(mgr, plan.goal_id, p, "spec")).content)
@@ -2826,7 +3113,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
         1,
       );
       const raw = await media(mgr, p, b.raw_output),
-        rm = json(raw.meta);
+        rm = metadata(raw);
       check(
         rm.task_id === meta.task_id && rm.parents.includes(meta.input_id),
         "API_RESULT_BINDING",
@@ -2919,20 +3206,44 @@ async function workflow({ mgr, api, p, node, b, action }) {
           1,
         );
       const output = await media(mgr, p, b.output),
-        om = json(output.meta);
+        om = metadata(output);
       if (b.processed_output) {
         const processed = await media(mgr, p, b.processed_output);
         check(
-          json(processed.meta).parents.includes(b.raw_output) &&
-            om.parents.includes(processed.id),
+          metadata(processed).parents.includes(b.raw_output) &&
+            (output.id === processed.id || om.parents.includes(processed.id)),
           "POSTPROCESS_BINDING",
           "后处理与候选必须保留原始结果的完整派生",
         );
+        meta.processed_output = processed.id;
       }
+      const lineage = await mgr.query(
+        "SELECT * FROM artifacts WHERE project_id=? ORDER BY created,id",
+        [p.id],
+      );
+      const seen = new Set();
+      const descends = (image, id) => {
+        if (!image || seen.has(image.id)) return false;
+        seen.add(image.id);
+        return (metadata(image).parents ?? []).some(
+          (parent) =>
+            parent === id ||
+            descends(
+              lineage.find((a) => a.id === parent && a.kind === "media"),
+              id,
+            ),
+        );
+      };
       check(
-        om.task_id === meta.task_id && om.parents.includes(meta.input_id),
+        om.task_id === meta.task_id && descends(output, meta.input_id),
         "OUTPUT_BINDING",
         "输出须绑定当前步骤输入及任务",
+      );
+      await verifyProductPixels(
+        workspaceRoot,
+        lineage,
+        output,
+        (await currentTask(mgr, p, meta.task_id)).a,
       );
       meta.status = "waiting_for_review";
       meta.candidate = output.id;
@@ -2940,7 +3251,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       if (b.raw_output) {
         const raw = await media(mgr, p, b.raw_output);
         check(
-          json(raw.meta).task_id === meta.task_id,
+          metadata(raw).task_id === meta.task_id,
           "OUTPUT_BINDING",
           "原生输出须属于当前任务",
         );
@@ -2988,7 +3299,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
         );
       }
       check(
-        b.sha256 === json(candidate.meta).sha256 &&
+        b.sha256 === metadata(candidate).sha256 &&
           ["PASS", "FAIL", "UNKNOWN"].includes(b.verdict),
         "REVIEW",
         "检查须绑定当前候选 hash 与实际结论",
@@ -3069,7 +3380,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
         t.a,
       );
       check(
-        b.sha256 === json(candidate.meta).sha256 && b.source === "user",
+        b.sha256 === metadata(candidate).sha256 && b.source === "user",
         "ACCEPTANCE",
         "用户接受须绑定实际候选 hash",
       );
@@ -3171,7 +3482,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
       "SELECT * FROM artifacts WHERE project_id=?",
       [p.id],
     );
-    const linked = artifacts.filter((x) => json(x.meta).task_id === a.id);
+    const linked = artifacts.filter((x) => metadata(x).task_id === a.id);
     if (meta.retouch.kind === "image")
       check(
         currentImageDelivery({ ...a, meta: stable(meta) }, artifacts),
@@ -3213,7 +3524,7 @@ async function workflow({ mgr, api, p, node, b, action }) {
         item.id,
         "evidenced-by",
       );
-      const em = json(item.meta);
+      const em = metadata(item);
       if (em.media_id)
         await relation(
           mgr,
@@ -3419,16 +3730,19 @@ export function validateSnapshot(s) {
   );
   validateFlowSnapshot(t.artifacts);
   for (const a of t.artifacts) {
-    const m = json(a.meta);
+    const m = metadata(a);
     if (a.kind === "profile" && json(a.content).rating_record)
       rawRating(json(a.content).rating_record);
     if (m.role === "product-facts") productFacts(json(a.content), t.artifacts);
     if (m.requested_dimensions) requestedDimensions(m.requested_dimensions);
+    if (m.role === "output-registration-correction")
+      validateCorrectionAudit(a, t.artifacts, digest);
+    if (m.registration_corrections)
+      validateCorrectionReferences(a, t.artifacts, digest);
     if (m.role === "workflow-plan" && json(a.content).facts_id) {
       const plan = json(a.content),
         facts = t.artifacts.find(
-          (x) =>
-            x.id === plan.facts_id && json(x.meta).role === "product-facts",
+          (x) => x.id === plan.facts_id && metadata(x).role === "product-facts",
         );
       check(
         facts && plan.facts_hash === digest(facts.content),
@@ -3460,6 +3774,29 @@ export function validateSnapshot(s) {
     }
     if (a.kind === "spec" && m.role === "workflow-plan") {
       const body = json(a.content);
+      if (body.product_contract) {
+        const frozen = body.product_contract;
+        const contract = t.artifacts.find(
+          (x) =>
+            x.id === frozen.contract_id &&
+            metadata(x).role === "product-invariants",
+        );
+        check(
+          contract &&
+            contract.version === frozen.version &&
+            digest(contract.content) === frozen.content_hash &&
+            stable(json(contract.content).product_consistency) ===
+              stable(frozen.consistency),
+          "PRODUCT_CONTRACT_STALE",
+          "交换计划商品一致性版本/hash不完整",
+        );
+        productConsistency(
+          frozen.consistency,
+          json(contract.content).items,
+          t.artifacts,
+          true,
+        );
+      }
       if (body.fallback) {
         const profile = apiRef(body.fallback.profile_id);
         check(
@@ -3678,6 +4015,8 @@ async function restore(mgr, api, b) {
               "quote",
               "original_text",
               "source_ref",
+              "output_manifest",
+              "sealed_output",
             ].includes(k)
               ? structuredClone(x)
               : remap(x),
@@ -3686,8 +4025,70 @@ async function restore(mgr, api, b) {
       return v;
     }
     t = remap(t);
+    // Clone preserves product contract identity by rebinding its exact native hashes.
     for (const a of t.artifacts) {
-      const m = json(a.meta);
+      const m = metadata(a);
+      if (m.role === "product-invariants") {
+        const v = json(a.content);
+        if (v.product_consistency) {
+          const basis = t.artifacts.find(
+            (x) => x.id === v.product_consistency.basis.artifact_id,
+          );
+          v.product_consistency.basis.content_hash = digest(basis.content);
+          a.content = stable(v);
+        }
+      }
+    }
+    for (const a of t.artifacts) {
+      const m = metadata(a);
+      let value;
+      try {
+        value = json(a.content);
+      } catch {}
+      if (value?.product_contract) {
+        const c = t.artifacts.find(
+          (x) => x.id === value.product_contract.contract_id,
+        );
+        value.product_contract.content_hash = digest(c.content);
+        value.product_contract.consistency = json(
+          c.content,
+        ).product_consistency;
+        for (const step of value.steps ?? [])
+          step.product_contract = structuredClone(value.product_contract);
+        a.content = stable(value);
+      }
+      const rebindProduct = (op) => {
+        if (op?.op === "product-composite") {
+          const c = t.artifacts.find((x) => x.id === op.contract_id);
+          op.contract_hash = digest(c.content);
+        }
+      };
+      if (m.role === "local-postprocess") {
+        const d = json(a.content);
+        d.operations.forEach(rebindProduct);
+        a.content = stable(d);
+      }
+      if (m.transform)
+        for (const step of m.transform.trace ?? [])
+          rebindProduct(step.operation);
+      if (m.product_protection) {
+        const c = t.artifacts.find(
+          (x) => x.id === m.product_protection.contract_id,
+        );
+        m.product_protection.contract_hash = digest(c.content);
+      }
+      a.meta = stable(m);
+    }
+    for (const a of t.artifacts) {
+      if (metadata(a).role === "output-registration-correction") {
+        const v = json(a.content),
+          source = t.artifacts.find((x) => x.id === v.source.artifact_id);
+        v.source.content_hash = digest(source.content);
+        a.content = stable(v);
+      }
+    }
+    for (const a of t.artifacts) {
+      const m = metadata(a);
       if (m.contract_id) {
         const contract = t.artifacts.find((x) => x.id === m.contract_id);
         m.contract_hash = digest(contract.content);
@@ -3697,7 +4098,7 @@ async function restore(mgr, api, b) {
     for (const a of t.artifacts) {
       if (
         !["spec", "execution"].includes(a.kind) ||
-        !["workflow-plan", "workflow-run"].includes(json(a.meta).role)
+        !["workflow-plan", "workflow-run"].includes(metadata(a).role)
       )
         continue;
       const plan = json(a.content);
@@ -3718,6 +4119,55 @@ async function restore(mgr, api, b) {
         }
         a.content = stable(plan);
       }
+    }
+    for (const a of t.artifacts) {
+      const m = metadata(a);
+      const rebindCrop = (op) => {
+        if (op?.op === "extract" && op.approval) {
+          const source = t.artifacts.find(
+            (x) => x.id === op.approval.artifact_id,
+          );
+          if (source) op.approval.content_hash = digest(source.content);
+        }
+      };
+      if (m.role === "local-postprocess") {
+        const descriptor = json(a.content);
+        descriptor.operations.forEach(rebindCrop);
+        a.content = stable(descriptor);
+      }
+      if (m.transform) {
+        for (const step of m.transform.trace ?? []) rebindCrop(step.operation);
+        a.meta = stable(m);
+      }
+    }
+    for (const a of t.artifacts) {
+      const m = metadata(a);
+      if (m.role !== "suite-export") continue;
+      const frozen = json(a.content);
+      const suite = t.artifacts.find((x) => x.id === frozen.snapshot_id);
+      if (suite) frozen.snapshot_hash = digest(suite.content);
+      if (frozen.output_profile) {
+        for (const ref of [
+          frozen.output_profile.design,
+          ...Object.values(frozen.output_profile.crops).map((c) => c.approval),
+        ]) {
+          const source = t.artifacts.find((x) => x.id === ref.artifact_id);
+          if (source) ref.content_hash = digest(source.content);
+        }
+        if (m.output_catalog) {
+          m.output_catalog.snapshot_hash = frozen.snapshot_hash;
+          m.output_catalog.output_profile = frozen.output_profile;
+          m.output_catalog.profile_hash = digest(frozen.output_profile);
+        }
+        if (m.sealed_output) {
+          m.source_sealed_output = m.sealed_output;
+          delete m.sealed_output;
+        }
+        if (m.output_manifest || m.source_sealed_output)
+          m.external_output_status = "historical-source-files-not-authorized";
+      }
+      a.content = stable(frozen);
+      a.meta = stable(m);
     }
     t.projects[0].name = b.name;
     for (const tree of t.trees) tree.name = "retouch-" + tree.id;
@@ -3766,6 +4216,21 @@ async function restore(mgr, api, b) {
       "原生项目已有进度或同名项目；不覆盖，请显式 clone",
       1,
     );
+  // Imported correction permissions are historical records, not new local execution grants.
+  for (const a of t.artifacts) {
+    if (!["spec", "design"].includes(a.kind)) continue;
+    let permission;
+    try {
+      permission = JSON.parse(a.content);
+    } catch {
+      continue;
+    }
+    if (permission?.schema === "retouch.output-correction-permission/v1") {
+      const m = metadata(a);
+      m.correction_permission_import_id = a.id;
+      a.meta = stable(m);
+    }
+  }
   for (const table of SNAPSHOT_TABLES) {
     for (const row of t[table]) {
       const keys = Object.keys(row);

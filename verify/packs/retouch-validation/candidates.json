@@ -1,0 +1,36 @@
+[
+  {
+    "source_clause": "S1 当前必检观察数据集的required必须为整数0或1且非NULL；空表或无required=1时不具备验收条件（NEEDS-MATERIAL）；required=1的verdict为NULL或不为PASS时阻断通过。",
+    "anchor": {
+      "quote": "S1 当前必检观察数据集的required必须为整数0或1且非NULL；空表或无required=1时不具备验收条件（NEEDS-MATERIAL）；required=1的verdict为NULL或不为PASS时阻断通过。",
+      "locator": "material.md#line=3"
+    },
+    "checker": {
+      "type": "sql",
+      "predicate": {
+        "from": "observations",
+        "select": ["id", "verdict"],
+        "scan": {
+          "col": "required",
+          "op": "=",
+          "value": 1
+        },
+        "where": {
+          "op": "or",
+          "conditions": [
+            {
+              "col": "verdict",
+              "op": "is null"
+            },
+            {
+              "col": "verdict",
+              "op": "!=",
+              "value": "PASS"
+            }
+          ]
+        }
+      },
+      "fail_when": "rows>0"
+    }
+  }
+]
