@@ -1,4 +1,4 @@
-// E-commerce profile on ygl's native entities and transaction/event services (pinned 0.125.0).
+// E-commerce profile on ygl's native entities and transaction/event services (pinned 0.127.0).
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -116,9 +116,9 @@ function engine() {
       const info = require(path.join(root, "package.json"));
       if (info.name !== "ygl-trees") continue;
       check(
-        info.version === "0.125.0",
+        info.version === "0.127.0",
         "ENGINE_VERSION",
-        "此原生扩展仅验收 ygl-trees 0.125.0",
+        "此原生扩展仅验收 ygl-trees 0.127.0",
         1,
       );
       return {
@@ -862,8 +862,15 @@ export async function run(env, action, rest, args) {
       "当前扩展仅支持经过验收的 SQLite 原生工作区",
       1,
     );
+    check(
+      typeof env.orm?.getOrm === "function" &&
+        typeof env.ctx?.emitJson === "function",
+      "ENGINE_OWNER",
+      "原生扩展需要 ygl-workspace/1 受管 ORM 与结果端口",
+      1,
+    );
     const api = engine(),
-      ds = await api.getOrm(env.db.path);
+      ds = await env.orm.getOrm(env.db.path);
     const b = req.body;
     const readOnly = [
       ...flowReadActions,
@@ -892,7 +899,7 @@ export async function run(env, action, rest, args) {
       if (action === "capabilities")
         return {
           schema: SCHEMA,
-          engine: "0.125.0",
+          engine: "0.127.0",
           storage: "native-projects-artifacts-nodes-relations-events",
           custom_tables: [],
           transactions: true,
@@ -1425,22 +1432,22 @@ export async function run(env, action, rest, args) {
         );
       return out;
     });
-    console.log(JSON.stringify({ schema: SCHEMA, ok: true, result }));
+    env.ctx.emitJson({ schema: SCHEMA, ok: true, result });
     return 0;
   } catch (error) {
-    console.log(
-      JSON.stringify({
-        schema: SCHEMA,
-        ok: false,
-        error: {
-          code: error.code || "NATIVE_ERROR",
-          message: error.code
-            ? error.message
-            : "原生操作未完成；请检查工作区与版本",
-          effect_status: "none",
-        },
-      }),
-    );
+    // Missing managed output is a host-contract failure, not permission to publish raw stdout.
+    if (typeof env.ctx?.emitJson !== "function") throw error;
+    env.ctx.emitJson({
+      schema: SCHEMA,
+      ok: false,
+      error: {
+        code: error.code || "NATIVE_ERROR",
+        message: error.code
+          ? error.message
+          : "原生操作未完成；请检查工作区与版本",
+        effect_status: "none",
+      },
+    });
     return error.rc || 1;
   }
 }

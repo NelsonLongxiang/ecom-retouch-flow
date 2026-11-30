@@ -123,12 +123,19 @@ test(
       reset();
     }
     await assert.rejects(fs.lstat(context), { code: "ENOENT" });
-    assert.deepEqual(
-      (await fs.readdir(parent)).filter((n) =>
-        n.startsWith(".retouch-export-"),
-      ),
-      [],
+    const retain = process.env.RETOUCH_TEST_RETAIN_EVIDENCE === "1";
+    const contextStages = (await fs.readdir(parent)).filter((n) =>
+      n.startsWith(".retouch-export-"),
     );
+    const retainedContext = new Map<string, string>();
+    if (retain) {
+      assert.equal(contextStages.length, 1);
+      for (const name of contextStages) {
+        const data = await fs.readFile(path.join(parent, name));
+        assert.ok(data.length > 0);
+        retainedContext.set(name, bytesHash(data));
+      }
+    } else assert.deepEqual(contextStages, []);
     await exportProject(c, p, context);
     const contextBytes = await fs.readFile(context);
     await assert.rejects(exportProject(c, p, context), { code: "EEXIST" });
@@ -156,7 +163,16 @@ test(
       reset();
     }
     await assert.rejects(fs.lstat(suite), { code: "ENOENT" });
-    assert.deepEqual(await fs.readdir(stageRoot), []);
+    const interruptedStages = await fs.readdir(stageRoot);
+    const retainedSuite = new Map<string, string>();
+    if (retain) {
+      assert.equal(interruptedStages.length, 1);
+      for (const name of interruptedStages) {
+        const data = await fs.readFile(path.join(stageRoot, name));
+        assert.ok(data.length > 0);
+        retainedSuite.set(name, bytesHash(data));
+      }
+    } else assert.deepEqual(interruptedStages, []);
     const prepared = await c.call("receipt", {
       request_id: "zip-suite:prepare",
     });
@@ -202,6 +218,22 @@ test(
       { code: "DELIVERY_CONFLICT" },
     );
     assert.deepEqual(await fs.readFile(suite), bytes);
+    // Successful staging may share the published hardlink inode. Verify its
+    // original bytes before intentionally mutating the target below.
+    const completeStages = (await fs.readdir(stageRoot)).filter(
+      (n) => !retainedSuite.has(n),
+    );
+    if (retain) {
+      assert.equal(completeStages.length, 1);
+      assert.deepEqual(
+        await fs.readFile(path.join(stageRoot, completeStages[0])),
+        bytes,
+      );
+      const stageStat = await fs.stat(path.join(stageRoot, completeStages[0]));
+      const publishedStat = await fs.stat(suite);
+      assert.equal(stageStat.ino, publishedStat.ino);
+      assert.equal(stageStat.dev, publishedStat.dev);
+    }
     const tampered = Buffer.from("preserved tampered fixture");
     await fs.writeFile(suite, tampered);
     await assert.rejects(
@@ -209,13 +241,40 @@ test(
       { code: "PACKAGE_MISSING" },
     );
     assert.deepEqual(await fs.readFile(suite), tampered);
-    assert.deepEqual(await fs.readdir(stageRoot), []);
-    assert.deepEqual(
-      (await fs.readdir(parent)).filter((n) =>
-        n.startsWith(".retouch-export-"),
-      ),
-      [],
-    );
+    if (retain) {
+      for (const [name, hash] of retainedSuite)
+        assert.equal(
+          bytesHash(await fs.readFile(path.join(stageRoot, name))),
+          hash,
+        );
+      const retained = await fs.readdir(stageRoot);
+      assert.equal(retained.length, 2);
+      // Deliberate tampering of the shared inode must remain visible, not be
+      // misreported as an immutable evidence copy. Interrupted bytes stay intact.
+      assert.deepEqual(
+        await fs.readFile(path.join(stageRoot, completeStages[0])),
+        tampered,
+      );
+    } else assert.deepEqual(await fs.readdir(stageRoot), []);
+    if (retain) {
+      for (const [name, hash] of retainedContext)
+        assert.equal(
+          bytesHash(await fs.readFile(path.join(parent, name))),
+          hash,
+        );
+      assert.equal(
+        (await fs.readdir(parent)).filter((n) =>
+          n.startsWith(".retouch-export-"),
+        ).length,
+        3,
+      );
+    } else
+      assert.deepEqual(
+        (await fs.readdir(parent)).filter((n) =>
+          n.startsWith(".retouch-export-"),
+        ),
+        [],
+      );
     const redirected = path.join(parent, "redirected");
     await fs.symlink(
       parent,
@@ -224,7 +283,7 @@ test(
     );
     await assert.rejects(
       exportProject(c, p, path.join(redirected, "linked-context.zip")),
-      { code: "ZIP_TARGET" },
+      { code: retain ? "TEST_EVIDENCE_ROOT" : "ZIP_TARGET" },
     );
     await assert.rejects(
       exportSuite(
@@ -235,7 +294,7 @@ test(
         { mode: "preview" },
         "linked-suite",
       ),
-      { code: "DELIVERY_LINK" },
+      { code: retain ? "TEST_EVIDENCE_ROOT" : "DELIVERY_LINK" },
     );
     await assert.rejects(fs.lstat(path.join(parent, "linked-context.zip")), {
       code: "ENOENT",
@@ -250,7 +309,8 @@ test(
           verdict: "PASS",
           issue: 13,
           partial_io: "actual prefix write then injected EIO",
-          staging_cleanup: "PASS",
+          staging_cleanup: retain ? "NOT_RUN_EXPLICIT_PRESERVATION" : "PASS",
+          staging_preservation: retain ? "PASS_BYTES_RETAINED" : "NOT_ENABLED",
           same_key_recovery: "PASS",
           conflicting_targets_preserved: true,
           symlink_parent_rejected: true,

@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import sharp from "sharp";
 import type { OverlayOptions } from "sharp";
 import { NativeClient } from "./client.ts";
+import { retainTestEvidence } from "./test-evidence.ts";
 import { objectBytes, safeDirectory } from "./files.ts";
 import { renderingFingerprint } from "./postprocess.ts";
 import { exportOutputs } from "./outputs.ts";
@@ -19,6 +20,7 @@ export async function exportSuite(
   input: any,
   key: string,
 ) {
+  const retain = await retainTestEvidence(c.root, file);
   if (input.output_profile)
     return exportOutputs(c, project, id, file, input, key);
   const target = path.resolve(file),
@@ -227,8 +229,9 @@ export async function exportSuite(
       "committed",
     );
   } finally {
-    await fs.unlink(staged).catch((e) => {
-      if (e.code !== "ENOENT") throw e;
-    });
+    if (!retain)
+      await fs.unlink(staged).catch((e) => {
+        if (e.code !== "ENOENT") throw e;
+      });
   }
 }

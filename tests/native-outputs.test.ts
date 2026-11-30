@@ -349,7 +349,19 @@ test(
         { mode: "preview", output_profile: base },
         "linked",
       ),
-      { code: "DELIVERY_LINK" },
+      {
+        code:
+          process.env.RETOUCH_TEST_RETAIN_EVIDENCE === "1"
+            ? "TEST_EVIDENCE_ROOT"
+            : "DELIVERY_LINK",
+      },
+    );
+    await assert.rejects(fs.lstat(path.join(parent, "bad")), {
+      code: "ENOENT",
+    });
+    assert.equal(
+      (await c.call("receipt", { request_id: "linked:prepare" })).result,
+      undefined,
     );
     const transformInput = {
       input_id: media.id,
