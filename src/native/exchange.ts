@@ -139,6 +139,7 @@ export async function exportProject(
   project: string,
   file: string,
 ) {
+  const retain = await retainTestEvidence(client.root, file);
   const bundle = await client.call("bundle", { project }),
     snapshot = validateSnapshot(bundle.snapshot),
     view = bundle.view;
@@ -206,7 +207,7 @@ export async function exportProject(
     // A hard link publishes a fully validated file atomically and refuses an existing target.
     await fs.link(staged, target);
   } finally {
-    if (!(await retainTestEvidence(client.root)))
+    if (!retain)
       await fs.unlink(staged).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") throw e;
       });

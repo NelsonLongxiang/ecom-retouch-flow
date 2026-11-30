@@ -54,22 +54,58 @@ export async function binding(entryFile: string): Promise<YglBinding> {
     "请指定完整发行包 dist/bundle/bin.cjs",
     1,
   );
-  // The plugin uses the pinned engine transaction API; include that face in drift detection.
-  for (const relative of [
-    "dist/packages/research/pipeline/src/writes.js",
-    "dist/packages/core/database/src/orm.js",
-    "dist/packages/core/database/src/scoped-orm.js",
-    "dist/apps/cli/src/profile-boot.js",
-    "dist/apps/cli/src/bin.js",
-    "dist/apps/cli/src/workspace-orm.js",
-    "dist/packages/core/database/src/orm-connection.js",
-    "dist/packages/core/database/src/entity-catalog.js",
-    "dist/packages/core/database/src/entities.js",
-    "dist/packages/techtree/model/src/writes.js",
-  ])
-    source_hashes[relative] = bytesHash(
-      await fs.readFile(path.join(root, relative)),
+  // Fingerprint shipped compiled JavaScript, including invocation/result/entity
+  // dependencies. Bundle bytes are not a substitute for compiled module bytes.
+  // Third-party node_modules and runtime inputs are outside this package-code scope.
+  let compiledFiles = 0;
+  async function compiledDirectory(relative: string): Promise<void> {
+    const directory = path.join(root, relative);
+    requireThat(
+      (await fs.realpath(directory)) === directory,
+      "YGL_BUNDLE",
+      "运行模块目录不能经过链接",
+      1,
     );
+    for (const item of (
+      await fs.readdir(directory, { withFileTypes: true })
+    ).sort((a, b) => a.name.localeCompare(b.name))) {
+      const child = path.join(relative, item.name);
+      requireThat(
+        !item.isSymbolicLink(),
+        "YGL_BUNDLE",
+        "运行模块不能通过链接改向",
+        1,
+      );
+      if (item.isDirectory()) {
+        if (
+          child !== path.join("dist", "bundle") &&
+          child !== path.join("dist", "web")
+        )
+          await compiledDirectory(child);
+      } else if (
+        item.isFile() &&
+        (item.name.endsWith(".js") || item.name.endsWith(".cjs"))
+      ) {
+        requireThat(
+          ++compiledFiles <= 4096,
+          "YGL_BUNDLE",
+          "运行模块数量异常",
+          1,
+        );
+        const file = path.join(root, child);
+        requireThat(
+          (await fs.stat(file)).size <= 16 * 1024 * 1024,
+          "YGL_BUNDLE",
+          "运行模块过大",
+          1,
+        );
+        source_hashes[child.split(path.sep).join("/")] = bytesHash(
+          await fs.readFile(file),
+        );
+      }
+    }
+  }
+  await compiledDirectory("dist");
   return { entry, version: info.version, source_hashes };
 }
 export class NativeClient {
@@ -91,6 +127,9 @@ export class NativeClient {
     options: { retainRequests?: boolean } = {},
   ) {
     const absolute = path.resolve(root);
+    const retain = await retainTestEvidence(absolute, undefined, {
+      allowMissingWorkspace: true,
+    });
     await fs.mkdir(absolute, { recursive: true });
     requireThat(
       !(await fs.lstat(absolute)).isSymbolicLink() &&
@@ -102,9 +141,7 @@ export class NativeClient {
       await fs.realpath(absolute),
       await binding(entry),
       {
-        retainRequests:
-          options.retainRequests === true ||
-          (await retainTestEvidence(absolute)),
+        retainRequests: options.retainRequests === true || retain,
       },
     );
     await fs.mkdir(path.join(client.root, "tmp/native-requests"), {
@@ -135,6 +172,7 @@ export class NativeClient {
   }
   static async open(root: string, options: { retainRequests?: boolean } = {}) {
     const canonical = await fs.realpath(path.resolve(root));
+    const retain = await retainTestEvidence(canonical);
     const config = JSON.parse(
       await fs.readFile(path.join(canonical, "workspace.json"), "utf8"),
     );
@@ -159,9 +197,7 @@ export class NativeClient {
       1,
     );
     const client = new NativeClient(canonical, config.ygl, {
-      retainRequests:
-        options.retainRequests === true ||
-        (await retainTestEvidence(canonical)),
+      retainRequests: options.retainRequests === true || retain,
     });
     requireThat(
       (await client.call("workspace-info", {})).id === config.id,

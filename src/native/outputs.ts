@@ -286,6 +286,7 @@ export async function exportOutputs(
   input: any,
   key: string,
 ) {
+  const retain = await retainTestEvidence(c.root, file);
   assertNoCredentials(input);
   requireThat(
     Object.keys(input).every((k) =>
@@ -892,7 +893,7 @@ export async function exportOutputs(
     );
   } finally {
     // Only unlink known regular files under this invocation-owned staging directory.
-    if (stage !== null && !(await retainTestEvidence(c.root))) {
+    if (stage !== null && !retain) {
       requireThat(
         path.dirname(stage) === stageParent &&
           path.basename(stage).startsWith("staged-") &&

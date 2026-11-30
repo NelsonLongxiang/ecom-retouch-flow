@@ -270,10 +270,18 @@ test(
       (await fs.stat(path.join(target, "review.zip"))).mtimeMs,
       mtime,
     );
-    assert.deepEqual(
-      await fs.readdir(path.join(c.root, "tmp/suite-outputs")),
-      [],
-    );
+    const stageRoot = path.join(c.root, "tmp/suite-outputs");
+    const retainedStages = await fs.readdir(stageRoot);
+    if (process.env.RETOUCH_TEST_RETAIN_EVIDENCE === "1") {
+      assert.equal(retainedStages.length, 2);
+      for (const stage of retainedStages) {
+        assert.ok(stage.startsWith("staged-"));
+        assert.deepEqual(
+          await fs.readFile(path.join(stageRoot, stage, "review.zip")),
+          zip,
+        );
+      }
+    } else assert.deepEqual(retainedStages, []);
 
     const cross = path.join(parent, "cross-volume");
     t.mock.method(fs, "link", async (source: any, destination: any) => {
@@ -332,10 +340,14 @@ test(
         .result,
       undefined,
     );
-    assert.deepEqual(
-      await fs.readdir(path.join(c.root, "tmp/suite-outputs")),
-      [],
-    );
+    if (process.env.RETOUCH_TEST_RETAIN_EVIDENCE === "1") {
+      for (const stage of retainedStages)
+        assert.deepEqual(
+          await fs.readFile(path.join(stageRoot, stage, "review.zip")),
+          zip,
+        );
+      assert.ok((await fs.readdir(stageRoot)).length >= retainedStages.length);
+    } else assert.deepEqual(await fs.readdir(stageRoot), []);
     await fs.writeFile(
       path.join(
         process.env.RETOUCH_TEST_ROOT!,
