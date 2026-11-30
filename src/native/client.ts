@@ -12,10 +12,11 @@ import {
   type YglBinding,
 } from "../domain/model.ts";
 
+import { retainTestEvidence } from "./test-evidence.ts";
 const invoke = promisify(execFile);
 export const nativeSchema = "retouch.native/v1";
 export async function binding(entryFile: string): Promise<YglBinding> {
-  const entry = await fs.realpath(entryFile).catch(() => {
+  let entry = await fs.realpath(entryFile).catch(() => {
     throw new RetouchError(
       "YGL_NOT_FOUND",
       "请指定实际安装的 ygl CLI --ygl-entry",
@@ -31,17 +32,21 @@ export async function binding(entryFile: string): Promise<YglBinding> {
     if (info.name === "ygl-trees") break;
   }
   requireThat(
-    info.name === "ygl-trees" && info.version === "0.125.0",
+    info.name === "ygl-trees" && info.version === "0.127.0",
     "YGL_VERSION",
-    "当前原生扩展要求 ygl-trees 0.125.0",
+    "当前原生扩展要求 ygl-trees 0.127.0",
     1,
   );
+  // Use the shipped compiled CLI with the same module identity as native writes.
+  // The bundled CLI owns distinct entity classes in 0.127.0.
+  entry = await fs.realpath(path.join(root, "dist/apps/cli/src/bin.js"));
+  const bundleDirectory = path.join(root, "dist/bundle");
   const source_hashes: Record<string, string> = {};
-  for (const file of (await fs.readdir(path.dirname(entry)))
+  for (const file of (await fs.readdir(bundleDirectory))
     .filter((n) => n.endsWith(".cjs"))
     .sort())
     source_hashes[file] = bytesHash(
-      await fs.readFile(path.join(path.dirname(entry), file)),
+      await fs.readFile(path.join(bundleDirectory, file)),
     );
   requireThat(
     Object.keys(source_hashes).length > 1,
@@ -53,6 +58,13 @@ export async function binding(entryFile: string): Promise<YglBinding> {
   for (const relative of [
     "dist/packages/research/pipeline/src/writes.js",
     "dist/packages/core/database/src/orm.js",
+    "dist/packages/core/database/src/scoped-orm.js",
+    "dist/apps/cli/src/profile-boot.js",
+    "dist/apps/cli/src/bin.js",
+    "dist/apps/cli/src/workspace-orm.js",
+    "dist/packages/core/database/src/orm-connection.js",
+    "dist/packages/core/database/src/entity-catalog.js",
+    "dist/packages/core/database/src/entities.js",
     "dist/packages/techtree/model/src/writes.js",
   ])
     source_hashes[relative] = bytesHash(
@@ -89,7 +101,11 @@ export class NativeClient {
     const client = new NativeClient(
       await fs.realpath(absolute),
       await binding(entry),
-      options,
+      {
+        retainRequests:
+          options.retainRequests === true ||
+          (await retainTestEvidence(absolute)),
+      },
     );
     await fs.mkdir(path.join(client.root, "tmp/native-requests"), {
       recursive: true,
@@ -142,7 +158,11 @@ export class NativeClient {
       "原生 home 不得指向其他工作区",
       1,
     );
-    const client = new NativeClient(canonical, config.ygl, options);
+    const client = new NativeClient(canonical, config.ygl, {
+      retainRequests:
+        options.retainRequests === true ||
+        (await retainTestEvidence(canonical)),
+    });
     requireThat(
       (await client.call("workspace-info", {})).id === config.id,
       "WORKSPACE_BINDING",
@@ -223,6 +243,14 @@ export class NativeClient {
         "unknown",
       );
     }
+    if (exit !== 0 && result?.error === "workspace cleanup failed")
+      throw new RetouchError(
+        "NATIVE_RESULT_UNKNOWN",
+        "原生事务可能已提交但资源收尾失败；先按原请求键对账",
+        1,
+        null,
+        "unknown",
+      );
     if (exit !== 0 || result?.ok === false || result?.error)
       throw new RetouchError(
         result?.error?.code || "NATIVE_REJECTED",

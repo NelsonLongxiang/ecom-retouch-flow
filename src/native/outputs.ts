@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { NativeClient } from "./client.ts";
+import { retainTestEvidence } from "./test-evidence.ts";
 import { transform, renderingFingerprint } from "./postprocess.ts";
 import { objectBytes, safeDirectory } from "./files.ts";
 import { digest, assertNoCredentials } from "./plugin/commands.mjs";
@@ -891,7 +892,7 @@ export async function exportOutputs(
     );
   } finally {
     // Only unlink known regular files under this invocation-owned staging directory.
-    if (stage !== null) {
+    if (stage !== null && !(await retainTestEvidence(c.root))) {
       requireThat(
         path.dirname(stage) === stageParent &&
           path.basename(stage).startsWith("staged-") &&

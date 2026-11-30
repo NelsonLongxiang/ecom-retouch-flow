@@ -519,6 +519,7 @@ async function captureTests(command, exitFile = null) {
     env: {
       ...childEnv,
       RETOUCH_TEST_ROOT: runRoot,
+      RETOUCH_TEST_RETAIN_EVIDENCE: "1",
       RETOUCH_TEST_YGL_ENTRY: unitOnly ? "" : entry,
       RETOUCH_LEGACY_TEST: legacy ? "1" : "",
     },

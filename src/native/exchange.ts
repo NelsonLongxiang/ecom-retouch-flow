@@ -9,6 +9,7 @@ import {
   assertNoCredentials,
 } from "./plugin/commands.mjs";
 import { NativeClient } from "./client.ts";
+import { retainTestEvidence } from "./test-evidence.ts";
 import { objectBytes, putObject } from "./files.ts";
 import { Images } from "../adapters/images.ts";
 import { fontInfo } from "./fonts.ts";
@@ -205,9 +206,10 @@ export async function exportProject(
     // A hard link publishes a fully validated file atomically and refuses an existing target.
     await fs.link(staged, target);
   } finally {
-    await fs.unlink(staged).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== "ENOENT") throw e;
-    });
+    if (!(await retainTestEvidence(client.root)))
+      await fs.unlink(staged).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+      });
   }
   return {
     file: target,
