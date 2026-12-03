@@ -60,16 +60,16 @@ tmp/upstream-issues-20261115.zip   # 待核归位的历史对象，保持原位
 | --- | --- |
 | H1 · 宿主日志落点／完整读取 | **宿主目录问题未修复。** 历史有限日志例外只适用于各自授权窗口，不可由本页“本轮”措辞、旧PASS或新技能修订推断当前仍有效；没有实际授权/执行链证据就不执行。到期/额度用尽即停止例外；不改DSH/共享配置、不清历史、不换入口绕过。诊断和恢复条件仍见[现有交接](docs/SKILL-EVOLUTION.md#宿主输出阻塞的最小交接)。 |
 | H2 · 根层历史 ZIP（本机定位见上方清单） | **D2/D5位置不符，D4活跃引用与处置授权未明。** 28,370字节、13条目与同名任务目录hash一致，不据此推定无人使用。迁移确认未取得，原位保全；不新建同类根层输出，不覆盖、移动或删除，不改历史回执。 |
-| H3 · 工具隐含根层缓存 | **D2/D5失败、D6成因链未证；C1交付HOLD。** OS诊断期间出现3个未声明根层缓存，共987,712字节，时间与PowerShell查询吻合但完整成因UNKNOWN。已停该诊断路径；不删/移/忽略/暂存、不自动授保留例外。C1开发16/16不证明目录合规；只暂停依赖动作，父PR限定结论保留。机器身份沿现有任务记录保全。 |
+| H3 · 工具隐含根层缓存 | **D2/D5失败、D6成因链未证；原批验收仍 HOLD。** OS诊断期间出现3个未声明根层缓存，共987,712字节，时间与PowerShell查询吻合但完整成因UNKNOWN。已停该诊断路径；不删/移/忽略/暂存、不自动授保留例外。已合入的 PR32 软件范围不证明目录合规；仍暂停依赖本项补证的动作。机器身份沿现有任务记录保全。 |
 | H4 · 方法论候选维护归属已确认 | 属主已在本会话确认按建议将[高级封装方法论](docs/YGL-WRAPPER-METHODOLOGY.md)纳入EcomRetouchFlow维护，消费者为领域起步与使用方法参考；原20,436字节保留，作者身份仍未证。已逐节对照用户提供的v0.1正文，未发现实质差异，但无聊天字节副本，不称字节同一。候选不覆盖当前契约、不授业务/安装权限，不等于方法已跨实例验证；该项归属确认不解除H1–H3或整批HOLD。 |
 | 技能0.1.6治理候选／0.1.5方法历史 | 书籍摆放、相对截面分项及[控制前检/三层对照](docs/PHYSICAL-REFERENCE-WORKFLOW.md#结构纠偏的控制前检与三层对照)已进入公共方法和短入口。原生接手/记录/编排已通过开发及独立软件复验；不证明模型服从、实际主动纠偏、毫米准确或收益，真实视觉/用户接受仍另验。见[技能演化](docs/SKILL-EVOLUTION.md)。 |
-| 当前软件与历史报告 | 已交付eb55a962/PR15的80项结果保留原范围；受限received登记纠错候选完成最终类型、开发及独立全量86/86、定向13/13，83输入稳定、11域原件一致，独立结论PASS_SOFTWARE_SCOPE。#18另保全于未合并Draft PR19且独立INCOMPLETE，不包含在纠错验收中。见[验证说明](docs/verification/README.md)。 |
+| 当前软件与历史报告 | [PR33](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/33) 经 [PR23](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/23) 合入 `main`；0.127.0 下完整产品原生回归 121/121，类型检查通过。旧 80 项、86/86 和各专项只保留原范围，不冲抵整批验收缺口。见[主线合并变更说明](docs/verification/README.md#2026-11-30-主线合并变更说明)。 |
 
 本节核验只覆盖项目根一层、上述职责、直接相关链接和本轮文档；没有递归审计所有tmp/归档/依赖、所有运行占用或宿主缓存，**不声称全仓/全盘ALL_CLEAN**。问题消除必须有实际修复与复验证据；地图只说明归属，不是运行时沙箱或自动准入器。
 
 ## 当前版本与快速开始
 
-0.3.0 将正常入口切换到 **ygl 原生项目、任务、工件、节点、关系与事件**。本项目的 ygl 用户插件补齐事务、请求幂等、元数据更新与项目恢复，使用既有原生表和事务服务；没有另一个业务账本、catalog、outbox 或检索数据库。当前兼容候选使用已安装的 ygl-trees **0.127.0**，完整验收尚在进行，不修改共享安装；0.125.0 的历史验收不自动继承。
+0.3.0 将正常入口切换到 **ygl 原生项目、任务、工件、节点、关系与事件**。本项目的 ygl 用户插件补齐事务、请求幂等、元数据更新与项目恢复，使用既有原生表和事务服务；没有另一个业务账本、catalog、outbox 或检索数据库。当前主线原生路径严格绑定 ygl-trees **0.127.0**；该版本已完成产品软件验证，不继承 0.125.0 的历史验收。示例中的 `--ygl-entry` 必须指向相符的安装；本机 2026-12-03 查见的 0.129.0 不在本次验收范围，不自动安装、降级或重绑既有工作区。
 
 0.4.0 增加显式图像 API fallback：执行配置、素材外发／费用确认、按授权限定请求次数、唯一调用意图、原始响应保全、迟到结果对账和无需重发的本地恢复。仍优先使用实际宿主图像工具，API 不会自动启用。配置和示例见 [API fallback](docs/API-FALLBACK.md)。
 
@@ -112,6 +112,6 @@ node scripts/test.mjs --ygl-entry <ygl/dist/bundle/bin.cjs>
 
 受限received输出登记纠错已完成**最终类型检查、开发及独立全量86/86、定向13/13 PASS**；21份native测试文件完整覆盖，83份受验输入与最终磁盘一致，11类领域原件吻合，独立结论PASS_SOFTWARE_SCOPE。入口为[受限登记纠错](docs/CLI.md#已received外部输出的受限登记纠错)，只审计更正reference→candidate并保留received、实际hash、旧FAIL/UNKNOWN及独立上下文／接受门禁；不自动改真实业务记录或调用图像服务。项目运行器实测项目内日志与子进程临时目录，不修改全局TEMP或DSH。既有80项与发布marker限制、原失败及unknown现场保留原范围，详见[验证说明](docs/verification/README.md)。PR交付不等于合并、发版或部署，软件PASS也不等于商品视觉／用户接受。
 
-当前限定结果导航：[#18／PR23](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/23)提交 `ed46eb3a…` 已获开发和同SHA独立24/24软件范围PASS；[#26／PR27](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/27)提交 `6e535978…` 为25/25软件范围PASS；[PR28](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/28)提交 `9f69321e…` 仅契约矩阵/未批准采用设计的文档评审PASS。确切身份与限制见[工程契约](docs/ENGINEERING-CONTRACTS.md#24--六动作恢复契约现状矩阵c0)。旧[PR19](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/19)及独立INCOMPLETE保留，不追认；当前C1三路径另有开发16/16，因H3提交与独立复验仍HOLD，尚未形成新PR。技能0.1.6仍candidate，结构/显式加载不等业务行为、泛化或收益。真实视觉/隐藏几何/毫米精度/用户接受和成本收益另验，不自动合并或关单。
+当前合并基线为 [`4c06fa4e…`](https://github.com/NelsonLongxiang/ecom-retouch-flow/commit/4c06fa4e3a14e64fe36ef0db8b3a065fc346f09f)：0.127.0 下完整原生回归 **121/121、exit 0**（无失败、跳过或取消），类型检查通过；合并树等同受验候选。详见[主线合并变更说明](docs/verification/README.md#2026-11-30-主线合并变更说明)和[原批验收缺口](docs/verification/README.md#原批验收缺口与复查条件)。历史限定结果：[PR23 的旧 24/24](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/23)、[PR27 的 25/25](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/27)、[PR28 文档限定评审](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/28)及[未合并 PR19](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/19)保留原时点和范围。[PR32](https://github.com/NelsonLongxiang/ecom-retouch-flow/pull/32)已合入，其客户端结果丢弃场景的独立复验不等于全 C1。技能采用、真实视觉／用户接受、正式验证器及整批验收仍是不同结论。
 
 MIT License。原浏览器插件冻结于本地 `archive/`，归档、业务运行状态、凭证与机器验证记录不参与 Git 跟踪。

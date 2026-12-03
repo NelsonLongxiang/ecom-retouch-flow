@@ -171,7 +171,7 @@ Issue #12 的 [快照输出编排](SNAPSHOT-OUTPUTS.md) 在suite export上增加
 - 发布恢复已有证据的确切时点：[outputs-recovery:37–42](../tests/native-outputs-recovery.test.ts#L37-L42)在调用suite-export-complete前抛出synthetic lost completion request，证明已发布组件之后、原生完成调用未执行时的恢复；不等同于DB已commit而客户端响应丢失。新增C1测试在真实NativeClient.raw成功返回且只读确认原生收据已持久化后，由测试适配器丢弃结果并抛unknown；另有提交前unknown对照。重开同home后先查原key，再核同键恢复只有一个新版/收据和不变领域快照。该用例只覆盖客户端调用边界模拟，不是进程kill、socket断流或0.126清理失败；不能把两者合并记同一PASS。正式窄入口为 `node scripts/test.mjs --suite receipt-recovery --ygl-entry <已安装入口> --run-parent tmp/<任务>/runs --process-dir tmp/<任务>/check`，只执行该原生文档测试文件及运行器回归。
 - 钉住0.125的原生writes.runTx（安装版0.125:73–105，属于外部钉装依赖）亲读可见整回调SQLITE_BUSY重入（最多初次加4次），提交后事件best-effort发出；当前retouch在该事务回调内还执行verifyProductPixels等CAS读取/像素重建，不能称纯DB回调。已有只读、固定hash的重建不等于已发收费请求，但未来#297数据库-only callback合同须评审这类读取与重校验的位置/一致性；不本轮改架构或盲搬到事务外而制造TOCTOU。实际重入次数及无副作用仍NOT_RUN。
 - C1客户端边界小片已新增实际原生提交后的结果丢弃及提交前unknown对照，开发窄套件16/16exit0；仅说明该测试适配器故障时点与原键恢复，非全C1或全量验收，独立复验另列。真正待证：进程崩溃/socket中断层面的commit后响应丢失、0.126 cleanup/local_commit映射、回调忙锁重入次数、派生缓存丢失后的最小重建。先给具体可判红输入与实际合同，不一口气重复旧全量。原媒体CAS/业务原件不得当缓存删除。
-- C2仍依赖上游#296/#297的已评审版本化schema/capabilities/可固定消费实现。当前retouch仍锁0.125；不改shared安装、不deep-import新SDK、不让插件持锁递归CLI。跨领域research/task运行未取得，NOT_RUN。
+- C2仍依赖上游#296/#297的已评审版本化schema/capabilities/可固定消费实现。原提案时 retouch 锁 0.125；[已合并主线](verification/README.md#2026-11-30-主线合并变更说明)锁 0.127.0，不等于已消费 C2 SDK；不改shared安装、不deep-import新SDK、不让插件持锁递归CLI。跨领域research/task运行未取得，NOT_RUN。
 
 ## #25 · 业务采用分层设计提案（未批准／未实现）
 

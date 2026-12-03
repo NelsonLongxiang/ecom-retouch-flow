@@ -1,6 +1,6 @@
 # 原生封装架构（0.4.0）
 
-正常写入路径是 `src/cli.ts → src/native/client.ts → ygl CLI retouch-native → 本项目用户插件 → ygl 原生事务服务`。原生插件位于 `src/native/plugin/`，当前适配候选严格绑定 ygl 0.127.0（完整验收进行中）；声明 `ygl-workspace/1`，借用 `env.orm.getOrm` 的调用级所有权，通过发行包的 `runTx/logEvent` 写入既有实体。执行使用同发行包编译 CLI `dist/apps/cli/src/bin.js`，避免打包 CLI 与深层原生日志模块的实体身份分裂；传入 bundle 入口时会解析为该实际入口，并保存 bundle 与发行包 `dist/` 内编译 JavaScript 的指纹（含调用生命周期、结果发布与实体清单；排除 web/bundle 的重复遍历，不承诺覆盖第三方依赖或整个操作系统）。成功 JSON 由 `env.ctx.emitJson` 提交，清理确认后才发布；清理失败按结果未知处理，先查原请求回执。没有自建表、第二个数据库、outbox 或独立索引；完整测试比较初始化前后的实际 SQLite 表清单。
+正常写入路径是 `src/cli.ts → src/native/client.ts → ygl CLI retouch-native → 本项目用户插件 → ygl 原生事务服务`。原生插件位于 `src/native/plugin/`，主线原生路径严格绑定 ygl 0.127.0（[主线合并与验证范围](verification/README.md#2026-11-30-主线合并变更说明)）；声明 `ygl-workspace/1`，借用 `env.orm.getOrm` 的调用级所有权，通过发行包的 `runTx/logEvent` 写入既有实体。执行使用同发行包编译 CLI `dist/apps/cli/src/bin.js`，避免打包 CLI 与深层原生日志模块的实体身份分裂；传入 bundle 入口时会解析为该实际入口，并保存 bundle 与发行包 `dist/` 内编译 JavaScript 的指纹（含调用生命周期、结果发布与实体清单；排除 web/bundle 的重复遍历，不承诺覆盖第三方依赖或整个操作系统）。成功 JSON 由 `env.ctx.emitJson` 提交，清理确认后才发布；清理失败按结果未知处理，先查原请求回执。没有自建表、第二个数据库、outbox 或独立索引；完整测试比较初始化前后的实际 SQLite 表清单。
 
 | 业务概念 | ygl 原生承载 |
 | --- | --- |
